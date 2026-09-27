@@ -9,6 +9,20 @@
  */
 
 export const helpZhHant = {
+        "onboarding":
+            "開場引導讓使用者在對話開始前選擇選項，類似簡短表單。每個回答都會儲存到對話變數，可透過 `{{getvar::name}}` 或觸發器使用。\n\n" +
+            "在使用者完成或略過前，對話畫面會顯示可開啟開場引導的橫幅。之後仍可從對話選單重新開啟。\n\n" +
+            "**表單**模式可建立選擇題與文字題，多選題的答案會以 JSON 陣列儲存。\n\n" +
+            "**HTML** 模式讓您自訂版面配置。內容會比照對話訊息進行淨化處理，並支援 `<style>`。在任意元素加上 `risu-change-var-name=\"varname\"` 與 `risu-change-var-value=\"value\"`，即可在點擊時設定變數；被點擊的元素會加上 `selected` 類別。在 `<input>`、`<select>` 與 `<textarea>` 上，變數會跟著輸入值同步更新",
+        "onboardingHTML":
+            "比照對話訊息進行淨化處理，並支援 `<style>` 與即時 CBS。\n\n" +
+            "- `risu-change-var-name`／`risu-change-var-value`：點擊時設定對話變數（會套用 `.selected` 類別）\n" +
+            "- `risu-change-var-mode=\"toggle\"`：切換 JSON 陣列中的值\n" +
+            "- `risu-onboarding-action=\"done|skip|close\"`：觸發視窗操作\n" +
+            "- 含 `risu-change-var-name` 的 `<input>`、`<select>`、`<textarea>`：綁定輸入值",
+        "onboardingFullCustomHTML": "移除預設的彈出視窗外框與按鈕，讓您的 HTML 直接控制整個檢視區域",
+        "onboardingFloatingButtonHTML": "不留空時，會取代預設的浮動按鈕。支援 CBS 與 `<style>`",
+        "loreBookScanGreeting": "將此對話選用的開場白計為搜尋深度內最舊的一則訊息。例如深度為 5 時，在其他訊息達到 5 則之前都會納入搜尋；已停用或遭排除的開場白會略過",
         "model": "聊天時使用的主要模型",
         "submodel": "輔助模型用於分析情緒立繪、生成自動建議等功能",
         "oaiapikey": "OpenAI 的 API 金鑰，可在 https://platform.openai.com/api-keys 取得",
@@ -177,7 +191,8 @@ export const helpZhHant = {
             "可在模組整合區塊填入模組 Namespace 以啟用模組；若要同時啟用多個模組，請以逗號分隔，例如 `module1,module2,module3`。此功能提供給希望依不同預設集切換模組的進階使用者",
         "customCSS": "自訂 CSS 樣式。若設定造成問題，也可按 Ctrl + . 快速停用／啟用",
         "betaMobileGUI": "啟用後，小於 800px 的螢幕會使用 Beta 行動版 GUI。需要重新整理",
-        "enableScrollToActiveChar": "啟用後，按下快捷鍵，或按住 Ctrl 拖曳角色時，會捲動至目前啟用的角色；若角色所在資料夾已收合，會自動展開",
+        "useLegacyMacOSCtrlHotkeys": "啟用後，已儲存的 Ctrl 快捷鍵在 macOS 上會使用 Control 鍵而非 Command 鍵。若要使用標準 macOS 快捷鍵請保持關閉",
+        "enableScrollToActiveChar": "啟用後，按下快捷鍵，或按住 Ctrl（macOS 預設為 Command）拖曳角色時，會捲動至目前啟用的角色；若角色所在資料夾已收合，會自動展開",
         "unrecommended": "此為不建議使用的設定",
         "jsonSchema":
             "若 AI 模型支援 JSON Schema，此處的 JSON Schema 會一併送給模型。\n\n由於 JSON Schema 較難撰寫，PocketRisu 也允許使用 TypeScript interface 的子集，並在執行時自動轉換。\n\n" +
@@ -251,6 +266,7 @@ export const helpZhHant = {
             "- **透過音訊**：循環播放人耳聽不到的低頻音以維持工作階段。此方式在大多數瀏覽器中相容性最佳，也通常最有效。在 Android 上啟用時會顯示媒體通知，其他音樂 App 也可能會暫停。\n",
         "reSummarizationPrompt":
             "使用批次編輯將多個已選摘要合併成一個摘要時使用的提示詞。留空則使用預設提示詞。摘要輸出會以兩個換行（\n\n）切分成區塊，供相似度搜尋使用",
+        "hypaV3MaxMemoryTokensRatio": "記憶 Token 比例的預估上限。計算方式為扣除目前設定所產生的固定提示詞開銷（提示詞模板、角色、使用者人設、Lorebook 預算）與 HypaV3 不會摘要的近期對話（以所選對話實測）；若對話訊息少於相似度查詢使用的近期訊息數，每個不足的空位會以最大回應長度估算。不含正則腳本、觸發器與每回合動態觸發的 Lorebook",
         "hypaV3MemoryTokensRatio":
             "提示詞中分配給長期記憶區塊 {{slot}} 的 Token 額度，占最大上下文長度的比例",
         "hypaV3ExtraSummarizationRatio":
@@ -378,6 +394,8 @@ export const helpZhHant = {
             "允許為對話訊息加入書籤，並在選單中集中查看。適合在長對話中快速找到重要訊息",
         "simplifiedToolUse":
             "以較簡化、適合在對話中閱讀的格式顯示工具呼叫結果。原始工具輸出過長或雜訊過多時可啟用",
+        "useLegacyCBS":
+            "預設引擎為 RapidCBS。如果既有角色的條件式或變數運作異常，可開啟此選項改用先前的 JavaScript 解析器",
         "useTokenizerCaching":
             "快取重複文字的 Token 計算結果，不必每次重新計算。可改善長對話效能，一般情況下可維持啟用",
         "auxModelUnderModelSettings":

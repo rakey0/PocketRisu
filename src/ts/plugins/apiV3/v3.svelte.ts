@@ -1,6 +1,6 @@
 import { assertDbFieldFilter, dropFieldFilteredKeys, FIELD_FILTERED_KEYS_TAG, patchReadsDatabase, projectDbValue, type DbFieldFilter } from "./databaseFieldAccess";
 import { patchPluginDatabase } from "./pluginDatabasePatch";
-import { allowedDbKeys, customProviderStore, getV2PluginAPIs, handlePluginInstallViaPlugin, pluginV2, type EditFunction, type PluginV2ProviderArgument, type PluginV2ProviderOptions, type PluginV2ProviderResult, type RisuPlugin } from "../plugins.svelte";
+import { allowedDbKeys, readOnlyPluginDbKeys, customProviderStore, getV2PluginAPIs, handlePluginInstallViaPlugin, pluginV2, type EditFunction, type PluginV2ProviderArgument, type PluginV2ProviderOptions, type PluginV2ProviderResult, type RisuPlugin } from "../plugins.svelte";
 import { SandboxHost } from "./factory";
 import { getCurrentChat, getDatabase, normalizeChat } from "src/ts/storage/database.svelte";
 import { resolveClassicModelId } from "src/ts/process/request/modelPresetBinding";
@@ -1012,7 +1012,8 @@ const makeRisuaiAPIV3 = (iframe:HTMLIFrameElement,plugin:RisuPlugin) => {
         saveAsset: oldApis.saveAsset,
         //Same functionality, but new implementation
         getDatabase: async (includeOnly:string[]|'all' = 'all', options?: DbFieldFilter) => {
-            assertDbFieldFilter(options, allowedDbKeys);
+            const readableDbKeys = [...allowedDbKeys, ...readOnlyPluginDbKeys];
+            assertDbFieldFilter(options, readableDbKeys);
             const conf = await getPermission('db', 'periodically');
             if(!conf){
                 return null;
@@ -1020,7 +1021,7 @@ const makeRisuaiAPIV3 = (iframe:HTMLIFrameElement,plugin:RisuPlugin) => {
             const db = DBState.db
             const liteDB: Record<string, any> = {}
             const partial = new Set<string>()
-            for(const key of allowedDbKeys){
+            for(const key of readableDbKeys){
                 if(includeOnly !== 'all' && !includeOnly.includes(key)){
                     continue;
                 }

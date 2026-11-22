@@ -179,3 +179,10 @@ test('unicodedecode, u', () => {
     }),
   )
 })
+
+test('fast-path and brace jump preserve plain text, legacy tags, braces, and stack limit', () => {
+  expect(risuChatParser('plain {single} #hash text')).toBe('plain {single} #hash text')
+  expect(risuChatParser('hi <User>, <char>, <BOT>!', { consistantChar: true })).toBe('hi username, botname, botname!')
+  expect(risuChatParser('{{#when::1}}inner {brace} #mark {{upper::ok}}{{/when}}')).toBe('inner {brace} #mark OK')
+  expect(risuChatParser('plain text', { callStack: 20 })).toBe('ERROR: Call stack limit reached')
+})

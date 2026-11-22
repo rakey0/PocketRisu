@@ -315,8 +315,16 @@
     const unsubscribers:Unsubscriber[] = []
 
     onMount(()=>{
+        let lastChatReloadPointer: number | undefined
         unsubscribers.push(ReloadGUIPointer.subscribe((v) => {
             updateDisplayedMessage()
+        }))
+        unsubscribers.push(ReloadChatPointer.subscribe((v) => {
+            const next = v?.[idx] ?? 0
+            if(lastChatReloadPointer !== undefined && next !== lastChatReloadPointer){
+                updateDisplayedMessage()
+            }
+            lastChatReloadPointer = next
         }))
     })
 
@@ -587,25 +595,23 @@
             style:font-size="{0.875 * (DBState.db.zoomsize / 100)}rem"
             style:line-height="{(DBState.db.lineHeight ?? 1.25) * (DBState.db.zoomsize / 100)}rem"
         >
-            {#key `${totalLengthPointer}|${chatReloadPointer}`}
-                <ChatBody
-                    {character}
-                    {firstMessage}
-                    {idx}
-                    {msgDisplay}
-                    {name}
-                    {bodyRoot}
-                    renderRevision={chatBodyRevision}
-                    modelShortName={
-                        messageGenerationInfo ? getModelInfo(messageGenerationInfo?.model).shortName : ''
-                    }
-                    role={role ?? null}
-                    bind:translated={translated}
-                    bind:translating={translating}
-                    bind:retranslate={retranslate}
-                    {renderRawStreaming}
-                    {rawStreamingText} />
-            {/key}
+            <ChatBody
+                {character}
+                {firstMessage}
+                {idx}
+                {msgDisplay}
+                {name}
+                {bodyRoot}
+                renderRevision={`${chatBodyRevision}|${totalLengthPointer}|${chatReloadPointer}`}
+                modelShortName={
+                    messageGenerationInfo ? getModelInfo(messageGenerationInfo?.model).shortName : ''
+                }
+                role={role ?? null}
+                bind:translated={translated}
+                bind:translating={translating}
+                bind:retranslate={retranslate}
+                {renderRawStreaming}
+                {rawStreamingText} />
         </span>
         {#if idx >= 0 && !editMode && !editTranslationMode && !isOptimizedStreamingMessage && partialEditEnabled && (DBState.db.enableBlockPartialEdit || DBState.db.enableDragPartialEdit)}
             <PartialEditController

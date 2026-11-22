@@ -1302,10 +1302,19 @@ function decodeStyleRule(rule:CssAtRuleAST){
  * On a CSS parse error the style is dropped and `fallback` holds the text that
  * takes its place.
  */
+const DECODED_STYLE_CACHE_MAX = 200
+const decodedStyleCache = new Map<string, string>()
+
 function decodeStyleContent(hexText:string):{css?:string, fallback?:string}{
     try {
         let text = Buffer.from(hexText, 'hex').toString('utf-8')
         text = risuChatParser(text)
+        const cached = decodedStyleCache.get(text)
+        if(cached !== undefined){
+            decodedStyleCache.delete(text)
+            decodedStyleCache.set(text, cached)
+            return { css: cached }
+        }
         const ast = css.parse(text)
         const rules = ast?.stylesheet?.rules
         if(rules){
@@ -1314,12 +1323,15 @@ function decodeStyleContent(hexText:string):{css?:string, fallback?:string}{
             }
             ast.stylesheet.rules = rules
         }
-        return {
-            css: css.stringify(ast, {
-                indent: '',
-                compress: true,
-            })
+        const out = css.stringify(ast, {
+            indent: '',
+            compress: true,
+        })
+        if(decodedStyleCache.size >= DECODED_STYLE_CACHE_MAX){
+            decodedStyleCache.delete(decodedStyleCache.keys().next().value)
         }
+        decodedStyleCache.set(text, out)
+        return { css: out }
     } catch (error) {
         if(DBState.db.returnCSSError){
             return { fallback: `CSS ERROR: ${error}` }
@@ -1903,6 +1915,10 @@ function blockEndMatcher(p1:string,type:{type:blockMatch,type2?:string,mode?:str
     }
 }
 
+const CBS_CALL_STACK_LIMIT = 20
+const LEGACY_ROLE_TAG_RE = /<(?:user|char|bot)>/i
+const LEGACY_ROLE_TAG_GLOBAL_RE = /\<(user|char|bot)\>/gi
+
 export function risuChatParser(da:string, arg:{
     chatID?:number
     db?:Database
@@ -1919,6 +1935,15 @@ export function risuChatParser(da:string, arg:{
     cbsConditions?:CbsConditions
 } = {}):string{
     if (da == null) return ''
+    if (
+        (arg.callStack ?? 0) < CBS_CALL_STACK_LIMIT &&
+        typeof da === 'string' &&
+        !da.includes('{{') &&
+        !da.includes('{#') &&
+        (!da.includes('<') || !LEGACY_ROLE_TAG_RE.test(da))
+    ) {
+        return da
+    }
     const chatID = arg.chatID ?? -1
     const db = arg.db ?? DBState.db
     const aChara = arg.chara
@@ -1958,7 +1983,7 @@ export function risuChatParser(da:string, arg:{
 
     arg.callStack = (arg.callStack ?? 0) + 1
 
-    if(arg.callStack > 20){
+    if(arg.callStack > CBS_CALL_STACK_LIMIT){
         return 'ERROR: Call stack limit reached'
     }
 
@@ -1983,13 +2008,24 @@ export function risuChatParser(da:string, arg:{
         }
     }
 
-    da = da.replace(/\<(user|char|bot)\>/gi, '{{$1}}')
+    da = da.replace(LEGACY_ROLE_TAG_GLOBAL_RE, '{{$1}}')
 
     const isPureMode = () => {
         return pureModeNest.size > 0
     }
 
     while(pointer < da.length){
+        if(nested.length === 1 || stackType[nested.length] !== 1){
+            const nextBrace = da.indexOf('{', pointer)
+            if(nextBrace === -1){
+                nested[0] += da.slice(pointer)
+                break
+            }
+            if(nextBrace > pointer){
+                nested[0] += da.slice(pointer, nextBrace)
+                pointer = nextBrace
+            }
+        }
         switch(da[pointer]){
             case '{':{
                 if(da[pointer + 1] !== '{' && da[pointer + 1] !== '#'){
@@ -2106,7 +2142,7 @@ export function risuChatParser(da:string, arg:{
                     }
                 }
                 if(dat.startsWith('call::')){
-                    if(arg.callStack && arg.callStack > 20){
+                    if(arg.callStack && arg.callStack > CBS_CALL_STACK_LIMIT){
                         nested[0] += `ERROR: Call stack limit reached`
                         break
                     }

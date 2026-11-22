@@ -453,3 +453,49 @@ test('setFullChat does not reuse a message already claimed by chatId for a posit
     { role: 'user', data: 'moved', chatId: 'id-1', time: 1 },
   ])
 })
+
+test('caches distinct Lua engines per script in the same mode and evicts LRU past 32 entries', async () => {
+  const counts = new Map<string, number>()
+  const getVar = vi.fn((key: string) => {
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+    return ''
+  })
+  const run = (code: string) => runScripted(code, {
+    char: {} as never,
+    chat: { message: [] } as never,
+    data: 'x',
+    getVar,
+    mode: 'editDisplay',
+  })
+
+  const scriptA = `
+    getChatVar('', 'initA')
+    listenEdit('editDisplay', function(id, value) return value .. '[A]' end)
+  `
+  const scriptB = `
+    getChatVar('', 'initB')
+    listenEdit('editDisplay', function(id, value) return value .. '[B]' end)
+  `
+
+  for (const script of [scriptA, scriptB, scriptA, scriptB]) {
+    await run(script)
+  }
+
+  expect(counts.get('initA')).toBe(1)
+  expect(counts.get('initB')).toBe(1)
+
+  const makeEvictScript = (i: number) => `
+    getChatVar('', 'evict_${i}')
+    listenEdit('editDisplay', function(id, value) return value end)
+  `
+
+  for (let i = 0; i < 33; i++) {
+    await run(makeEvictScript(i))
+  }
+
+  await run(makeEvictScript(32))
+  expect(counts.get('evict_32')).toBe(1)
+
+  await run(makeEvictScript(0))
+  expect(counts.get('evict_0')).toBe(2)
+})

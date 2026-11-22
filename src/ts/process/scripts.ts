@@ -113,7 +113,11 @@ export async function processScriptFull(char:character|simpleCharacterArgument, 
 
     if(mode === 'editdisplay'){
         const currentChar = getCurrentCharacter()
-        if(currentChar){
+        const hasDisplayTrigger = !!currentChar && (
+            currentChar.triggerscript?.some((tr) => tr?.type === 'display') ||
+            getModules().some((m) => m?.trigger?.some((tr) => tr?.type === 'display'))
+        )
+        if(hasDisplayTrigger){
             try{
                 const perf = performance.now()
                 const d = await runTrigger(currentChar, 'display', {
@@ -305,7 +309,10 @@ export async function processScriptFull(char:character|simpleCharacterArgument, 
                 }
             }
             else{
-                data = risuChatParser(data.replace(reg, outScript), { chatID: chatID, cbsConditions })
+                const replaced = data.replace(reg, outScript)
+                if(replaced !== data){
+                    data = risuChatParser(replaced, { chatID: chatID, cbsConditions })
+                }
             }
         }
     }

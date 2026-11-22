@@ -150,4 +150,17 @@ describe('trimMarkdown style handling', () => {
             expect(body.querySelector('[onmouseover]')).toBeNull()
         }
     })
+
+    it('returns identical scoped CSS across decoded-style cache hits and skips caching CSS errors', async () => {
+        const validHex = Buffer.from('.cached-box { color: blue; }').toString('hex')
+        const first = await ParseMarkdown(`<risu-style>${validHex}</risu-style><div class="cached-box">1</div>`, null, 'back')
+        const second = await ParseMarkdown(`<risu-style>${validHex}</risu-style><div class="cached-box">2</div>`, null, 'back')
+
+        expect(first).toContain('<style>.chattext .x-risu-cached-box{color:blue;}</style>')
+        expect(second).toContain('<style>.chattext .x-risu-cached-box{color:blue;}</style>')
+
+        const invalidHex = Buffer.from('.broken { color:').toString('hex')
+        const errOut = await ParseMarkdown(`<risu-style>${invalidHex}</risu-style>`, null, 'back')
+        expect(errOut).not.toContain('<style>')
+    })
 })

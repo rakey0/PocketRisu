@@ -3,7 +3,7 @@
     import { DBState } from 'src/ts/stores.svelte'
     import { sleep } from "src/ts/util"
     import { alertError } from "../../ts/alert"
-    import { tick } from 'svelte'
+    import { tick, onDestroy } from 'svelte'
     import { addMetadataToElement, getDistance, ParseMarkdown, postTranslationParse, resolveInlayPlaceholders, trimMarkdown, type CbsConditions, type simpleCharacterArgument } from "../../ts/parser/parser.svelte"
     import { getLLMCache, translateHTML } from "../../ts/translator/translator"
     import { getModuleAssets, getModules } from "src/ts/process/modules";
@@ -11,6 +11,10 @@
     import { getFileSrc, resolvePrioritizedAssetManifestNames } from "src/ts/globalApi.svelte";
     import { get } from "svelte/store";
     import { doingChat } from "src/ts/process/generationState";
+
+    const RESOLVED_IMG_PREFIXES = ['data:', 'http:', 'https:', 'blob:', 'file:', 'tauri:', '/']
+    const RAW_IMG_SELECTOR = `img${RESOLVED_IMG_PREFIXES.map((p) => `:not([src^="${p}"])`).join('')}:not([noimage])`
+    const RESOLVED_IMG_SRC_RE = new RegExp(`^(?:${RESOLVED_IMG_PREFIXES.map((p) => p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`)
 
     interface Props {
         character?: simpleCharacterArgument|string|null
@@ -22,7 +26,7 @@
         translated: boolean
         translating: boolean
         retranslate: boolean
-        renderRevision?: number
+        renderRevision?: number | string
         bodyRoot?: HTMLElement|null
         modelShortName: string
         renderRawStreaming?: boolean
@@ -204,7 +208,7 @@
 
         return translationFlight
     }
-    let lastRenderedRevision: number | null = null
+    let lastRenderedRevision: number | string | null = null
 
     function getCbsCondition(){
         try{
@@ -224,7 +228,7 @@
 
     let shouldRenderRawStreaming = $derived(renderRawStreaming && !translated && !retranslate)
 
-    const markParsing = async (data: string, charArg: string | simpleCharacterArgument, chatID: number, requestedRevision: number, tries?:number) => {
+    const markParsing = async (data: string, charArg: string | simpleCharacterArgument, chatID: number, requestedRevision: number | string, tries?:number) => {
         // track 'translated' and 'retranslate' state
         translated;
         retranslate;
@@ -332,7 +336,8 @@
         if(!DBState.db.newImageHandlingBeta || !bodyRoot){
             return
         }
-        const imgs = bodyRoot.querySelectorAll('img:not([src^="data:"]):not([src^="http:"]):not([src^="https:"]):not([src^="blob:"]):not([src^="file:"]):not([src^="tauri:"]):not([src^="/"]):not([noimage])') as NodeListOf<HTMLImageElement>
+        const currentCharKey = activeCharKey
+        const imgs = bodyRoot.querySelectorAll(RAW_IMG_SELECTOR) as NodeListOf<HTMLImageElement>
         
         if (imgs.length > 0) {
             const currentCharacter = getCurrentCharacter()
@@ -382,7 +387,11 @@
                 if(foundAsset){
                     img.classList.add('root-loaded-image')
                     img.classList.add('root-loaded-image-' + styl)
-                    img.src = await getFileSrc(foundAsset)
+                    const got = await getFileSrc(foundAsset)
+                    img.src = got
+                    if(!destroyed && activeCharKey === currentCharKey && RESOLVED_IMG_SRC_RE.test(got)){
+                        resolvedImgCache.set(name, { src: got, cls: img.className || '' })
+                    }
                     return
                 }
 
@@ -417,6 +426,9 @@
                         img.classList.add('root-loaded-image-' + styl)
                     }
                     img.removeAttribute('noimage')
+                    if(!destroyed && activeCharKey === currentCharKey && RESOLVED_IMG_SRC_RE.test(got)){
+                        resolvedImgCache.set(name, { src: got, cls: img.className || '' })
+                    }
                 }
                 else{
                     img.setAttribute('noimage', 'true')
@@ -425,28 +437,209 @@
         }
     }
 
-    let markParsingResult = $derived.by(() => markParsing(msgDisplay, character, idx, renderRevision))
+    type ResolvedImgEntry = { src: string; cls: string }
+    type ScrollSnapshot = { index: number; tag: string; cls: string; top: number; left: number }
+    type RenderJob = {
+        msg: string
+        char: string | simpleCharacterArgument | null
+        charKey: string | null
+        idx: number
+        rev: number | string
+        metaKey: string
+    }
+
+    let renderedHtml = $state('')
+    let activeCharKey: string | null | undefined = undefined
+    let stableChar: string | simpleCharacterArgument | null = null
+    let charScriptRev = 0
+    let lastRenderMeta: string | null = null
+    let lastRenderMsg = ''
+    let renderPending: RenderJob | null = null
+    let renderBusy = false
+    let renderTimer: ReturnType<typeof setTimeout> | null = null
+    let destroyed = false
+    const resolvedImgCache = new Map<string, ResolvedImgEntry>()
+
+    const clearRenderTimer = () => {
+        if (renderTimer !== null) {
+            clearTimeout(renderTimer)
+            renderTimer = null
+        }
+    }
+
+    const restoreResolvedImages = () => {
+        if (!bodyRoot || resolvedImgCache.size === 0) return
+        bodyRoot.querySelectorAll<HTMLImageElement>(RAW_IMG_SELECTOR).forEach((el) => {
+            const raw = el.getAttribute('src')?.toLocaleLowerCase() || ''
+            const hit = raw ? resolvedImgCache.get(raw) : undefined
+            if (!hit?.src) return
+            if (hit.cls) {
+                for (const cls of hit.cls.split(/\s+/)) {
+                    if (cls) el.classList.add(cls)
+                }
+            }
+            el.setAttribute('src', hit.src)
+        })
+    }
+
+    const saveInnerScrolls = (): ScrollSnapshot[] => {
+        if (!bodyRoot) return []
+        const list: ScrollSnapshot[] = []
+        bodyRoot.querySelectorAll('*').forEach((el, index) => {
+            if (el.scrollTop > 0 || el.scrollLeft > 0) {
+                list.push({
+                    index,
+                    tag: el.tagName,
+                    cls: el.getAttribute('class') ?? '',
+                    top: el.scrollTop,
+                    left: el.scrollLeft,
+                })
+            }
+        })
+        return list
+    }
+
+    const restoreInnerScrolls = (list: ScrollSnapshot[]) => {
+        if (!bodyRoot || list.length === 0) return
+        const nodes = bodyRoot.querySelectorAll('*')
+        for (const item of list) {
+            let target: Element | null = nodes[item.index] ?? null
+            if (!target || target.tagName !== item.tag || (target.getAttribute('class') ?? '') !== item.cls) {
+                target = null
+                for (const cand of nodes) {
+                    if (cand.tagName === item.tag && (cand.getAttribute('class') ?? '') === item.cls) {
+                        target = cand
+                        break
+                    }
+                }
+            }
+            if (target) {
+                if (item.top > 0) target.scrollTop = item.top
+                if (item.left > 0) target.scrollLeft = item.left
+            }
+        }
+    }
+
+    const charScriptsChanged = (a: simpleCharacterArgument, b: simpleCharacterArgument) => (
+        b.triggerscript !== a.triggerscript ||
+        b.customscript !== a.customscript ||
+        b.virtualscript !== a.virtualscript ||
+        b.additionalAssets !== a.additionalAssets ||
+        b.additionalAssetManifest !== a.additionalAssetManifest ||
+        b.emotionImages !== a.emotionImages
+    )
+
+    const pumpRender = async () => {
+        if (renderBusy || !renderPending || destroyed) return
+        renderBusy = true
+        try {
+            while (renderPending && !destroyed) {
+                const job = renderPending
+                renderPending = null
+                lastRenderMeta = job.metaKey
+                lastRenderMsg = job.msg
+                const promise = markParsing(job.msg, job.char, job.idx, job.rev)
+                if (lastParsed === translationLoadingHTML) {
+                    renderedHtml = lastParsed
+                }
+                const res = await promise
+                if (destroyed || job.charKey !== activeCharKey) continue
+                const nextHtml = typeof res === 'string' ? res : (lastParsed || '')
+                if (renderedHtml !== nextHtml) {
+                    const scrolls = renderedHtml !== '' ? saveInnerScrolls() : []
+                    renderedHtml = nextHtml
+                    await tick()
+                    if (destroyed || job.charKey !== activeCharKey) continue
+                    if (DBState.db.newImageHandlingBeta) {
+                        restoreResolvedImages()
+                    }
+                    restoreInnerScrolls(scrolls)
+                    if (bodyRoot) resolveInlayPlaceholders(bodyRoot)
+                    await checkImg()
+                }
+            }
+        } catch (err) {
+            console.error(err)
+        } finally {
+            renderBusy = false
+            if (renderPending && !destroyed) {
+                void pumpRender()
+            }
+        }
+    }
 
     $effect(() => {
-        if(shouldRenderRawStreaming){
+        if (shouldRenderRawStreaming) {
+            clearRenderTimer()
+            renderPending = null
+            lastRenderMeta = null
+            lastRenderMsg = ''
+            renderedHtml = ''
             return
         }
-        markParsingResult
-        void checkImg()
-        markParsingResult.then(async () => {
-            await checkImg()
-            await tick() // Wait for Svelte to re-render the {:then} block into DOM
-            if (bodyRoot) resolveInlayPlaceholders(bodyRoot)
-        })
+
+        const curMsg = msgDisplay ?? ''
+        const rawCh = character ?? null
+        const curIdx = idx
+        const curRev = renderRevision
+        const isTranslated = translated
+        const isRetranslate = retranslate
+        const charKey = typeof rawCh === 'string' ? rawCh : (rawCh?.chaId ?? null)
+
+        if (charKey !== activeCharKey) {
+            clearRenderTimer()
+            activeCharKey = charKey
+            stableChar = rawCh
+            charScriptRev = 0
+            lastRenderMeta = null
+            lastRenderMsg = ''
+            renderPending = null
+            resolvedImgCache.clear()
+            lastParsed = ''
+            lastCharArg = null
+            lastChatId = -10
+            renderedHtml = ''
+        } else if (
+            rawCh !== stableChar && (
+                typeof rawCh !== 'object' || !rawCh ||
+                typeof stableChar !== 'object' || !stableChar ||
+                charScriptsChanged(stableChar, rawCh)
+            )
+        ) {
+            stableChar = rawCh
+            charScriptRev += 1
+        }
+
+        const metaKey = `${charKey ?? ''}|${charScriptRev}|${curIdx}|${curRev}|${isTranslated ? 1 : 0}|${isRetranslate ? 1 : 0}`
+        const isSameTarget = renderPending
+            ? (renderPending.metaKey === metaKey && renderPending.msg === curMsg)
+            : (lastRenderMeta === metaKey && lastRenderMsg === curMsg)
+        if (isSameTarget) return
+
+        renderPending = { msg: curMsg, char: stableChar, charKey, idx: curIdx, rev: curRev, metaKey }
+        if (renderBusy) return
+
+        if (lastRenderMeta === null && curMsg) {
+            clearRenderTimer()
+            void pumpRender()
+        } else if (renderTimer === null) {
+            renderTimer = setTimeout(() => {
+                renderTimer = null
+                void pumpRender()
+            }, lastRenderMeta === null ? 0 : 6)
+        }
+    })
+
+    onDestroy(() => {
+        destroyed = true
+        clearRenderTimer()
+        renderPending = null
+        resolvedImgCache.clear()
     })
 </script>
 
 {#if shouldRenderRawStreaming}
     <span class="whitespace-pre-wrap">{rawStreamingText}</span>
 {:else}
-    {#await markParsingResult}
-        {@html addMetadataToElement(trimMarkdown(lastParsed), modelShortName)}
-    {:then md}
-        {@html addMetadataToElement(trimMarkdown(md), modelShortName)}
-    {/await}
+    {@html addMetadataToElement(trimMarkdown(renderedHtml), modelShortName)}
 {/if}

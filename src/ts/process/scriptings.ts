@@ -30,11 +30,11 @@ let lastRequestsCount = 0
 interface BasicScriptingEngineState {
     code?: string;
     mutex: Mutex;
-    chat?: Chat;
     char?: character | simpleCharacterArgument;
-    stopSending?: boolean;
+    chat?: Chat;
     setVar?: (key:string, value:string) => boolean|void,
     getVar?: (key:string) => string,
+    stopSending?: boolean,
     /**
      * Module that owns the currently running script, for per-module model
      * binding (db.moduleModelBindings). Engines are cached per `mode`, so this
@@ -57,9 +57,10 @@ interface PythonScriptingEngineState extends BasicScriptingEngineState {
 
 type ScriptingEngineState = LuaScriptingEngineState | PythonScriptingEngineState;
 
+const MAX_SCRIPTING_ENGINES = 32
 let ScriptingEngines = new Map<string, ScriptingEngineState>()
+let ScriptingModeMutexes = new Map<string, Mutex>()
 let luaFactoryPromise: Promise<void> | null = null;
-let pendingEngineCreations = new Map<string, Promise<ScriptingEngineState>>();
 
 export async function runScripted(code:string, arg:{
     char?:character|simpleCharacterArgument,
@@ -82,28 +83,30 @@ export async function runScripted(code:string, arg:{
     const mode = arg.mode ?? 'manual'
 
     let chat = arg.chat ?? getCurrentChat()
-    let stopSending = false
     let lowLevelAccess = arg.lowLevelAccess ?? false
 
     if(type === 'lua'){
         await ensureLuaFactory()
     }
-    let ScriptingEngineState = await getOrCreateEngineState(mode, type);
+    let ScriptingEngineState = getOrCreateEngineState(mode, type, code);
 
     return await ScriptingEngineState.mutex.runExclusive(async () => {
         ScriptingEngineState.moduleId = arg.moduleId
-        ScriptingEngineState.chat = chat
         ScriptingEngineState.char = char
-        ScriptingEngineState.stopSending = false
+        ScriptingEngineState.chat = chat
         ScriptingEngineState.setVar = setVar
         ScriptingEngineState.getVar = getVar
+        ScriptingEngineState.stopSending = false
+        let accessKey: string | undefined
+        try {
         if (code !== ScriptingEngineState.code) {
             let declareAPI:(name: string, func:Function) => void
 
             if(ScriptingEngineState.type === 'lua'){
                 console.log('Creating new Lua engine for mode:', mode)
                 ScriptingEngineState.engine?.global.close()
-                ScriptingEngineState.code = code
+                ScriptingEngineState.engine = undefined
+                ScriptingEngineState.code = undefined
                 ScriptingEngineState.engine = await luaFactory.createEngine({injectObjects: true, enableProxy: false})
                 const luaEngine = ScriptingEngineState.engine
                 const editListeners = new Set<string>()
@@ -118,6 +121,8 @@ export async function runScripted(code:string, arg:{
             if(ScriptingEngineState.type === 'py'){
                 console.log('Creating new Pyodide context for mode:', mode)
                 ScriptingEngineState.pyodide?.close()
+                ScriptingEngineState.pyodide = undefined
+                ScriptingEngineState.code = undefined
                 ScriptingEngineState.pyodide = new PyodideContext()
                 declareAPI = (name:string, func:Function) => {
                     ScriptingEngineState.pyodide?.declareAPI(name, func as any)
@@ -460,12 +465,13 @@ export async function runScripted(code:string, arg:{
                     return 'Error: Image characters must be a list with no gaps or named keys'
                 }
 
+                const activeChar = ScriptingEngineState.char
+                if(!activeChar){
+                    return 'Error: Image generation failed'
+                }
+
                 try {
-                    const activeChar = ScriptingEngineState.char as character | undefined
-                    if (!activeChar) {
-                        return 'Error: Image generation failed'
-                    }
-                    const gen = await generateAIImage(value, activeChar, negValue, 'inlay', options)
+                    const gen = await generateAIImage(value, activeChar as character, negValue, 'inlay', options)
                     if(!gen){
                         return 'Error: Image generation failed'
                     }
@@ -1103,14 +1109,21 @@ export async function runScripted(code:string, arg:{
 
             console.log('Running Lua code:', code)
             if(ScriptingEngineState.type === 'lua'){
-                await ScriptingEngineState.engine?.doString(luaCodeWrapper(code))
+                try {
+                    await ScriptingEngineState.engine?.doString(luaCodeWrapper(code))
+                } catch (error) {
+                    ScriptingEngineState.engine?.global.close()
+                    ScriptingEngineState.engine = undefined
+                    ScriptingEngineState.editListeners = undefined
+                    throw error
+                }
             }
             if(ScriptingEngineState.type === 'py'){
                 await ScriptingEngineState.pyodide?.init(code)
             }
             ScriptingEngineState.code = code
         }
-        let accessKey = v4()
+        accessKey = v4()
         if(mode === 'editDisplay'){
             ScriptingEditDisplayIds.add(accessKey)
         }
@@ -1229,14 +1242,24 @@ export async function runScripted(code:string, arg:{
                 }
             }
         }
-        ScriptingSafeIds.delete(accessKey)
-        ScriptingEditDisplayIds.delete(accessKey)
-        ScriptingLowLevelIds.delete(accessKey)
         chat = ScriptingEngineState.chat
-        stopSending = ScriptingEngineState.stopSending ?? false
+        const stopSending = ScriptingEngineState.stopSending === true
 
         return {
             stopSending, chat, res
+        }
+        } finally {
+            if(accessKey){
+                ScriptingSafeIds.delete(accessKey)
+                ScriptingLowLevelIds.delete(accessKey)
+                ScriptingEditDisplayIds.delete(accessKey)
+            }
+            ScriptingEngineState.char = undefined
+            ScriptingEngineState.chat = undefined
+            ScriptingEngineState.setVar = undefined
+            ScriptingEngineState.getVar = undefined
+            ScriptingEngineState.moduleId = undefined
+            ScriptingEngineState.stopSending = undefined
         }
     })
 }
@@ -1282,35 +1305,48 @@ async function ensureLuaFactory() {
     }
 }
 
-async function getOrCreateEngineState(
-    mode: string, 
-    type: 'lua'|'py'
-): Promise<ScriptingEngineState> {
-    let engineState = ScriptingEngines.get(mode);
-    if (engineState) {
-        return engineState;
+function getOrCreateEngineState(
+    mode: string,
+    type: 'lua'|'py',
+    code: string
+): ScriptingEngineState {
+    const key = `${mode}\0${type}\0${code}`
+    const existing = ScriptingEngines.get(key)
+    if (existing) {
+        ScriptingEngines.delete(key)
+        ScriptingEngines.set(key, existing)
+        return existing
     }
-    
-    let pendingCreation = pendingEngineCreations.get(mode);
-    if (pendingCreation) {
-        return pendingCreation;
+
+    const mutexKey = `${mode}\0${type}`
+    let mutex = ScriptingModeMutexes.get(mutexKey)
+    if (!mutex) {
+        mutex = new Mutex()
+        ScriptingModeMutexes.set(mutexKey, mutex)
     }
-    
-    const creationPromise = (() => {
-        const engineState: ScriptingEngineState = {
-            mutex: new Mutex(),
-            type: type,
-        };
-        ScriptingEngines.set(mode, engineState);
 
-        pendingEngineCreations.delete(mode);
+    if (ScriptingEngines.size >= MAX_SCRIPTING_ENGINES) {
+        const [oldestKey, oldest] = ScriptingEngines.entries().next().value!
+        ScriptingEngines.delete(oldestKey)
+        void oldest.mutex.runExclusive(async () => {
+            try {
+                if (oldest.type === 'lua') {
+                    oldest.engine?.global.close()
+                    oldest.engine = undefined
+                } else {
+                    oldest.pyodide?.close()
+                    oldest.pyodide = undefined
+                }
+            } catch {}
+        })
+    }
 
-        return Promise.resolve(engineState);
-    })();
-    
-    pendingEngineCreations.set(mode, creationPromise);
-    
-    return creationPromise;
+    const engineState: ScriptingEngineState = {
+        mutex,
+        type,
+    }
+    ScriptingEngines.set(key, engineState)
+    return engineState
 }
 
 function luaCodeWrapper(code:string){
@@ -1507,18 +1543,18 @@ export async function runLuaEditTrigger<T extends string|OpenAIChat[]>(char:char
     try {
         let data = content
 
-        const triggers = char.triggerscript.map<triggerscript>((v) => ({ ...v, lowLevelAccess: false })).concat(getModuleTriggers())
-    
-        for(let trigger of triggers){
-            if(trigger?.effect?.[0]?.type === 'triggerlua'){
-                const runResult = await runScripted(trigger.effect[0].code, {
-                    char: char,
-                    lowLevelAccess: false,
-                    mode: mode,
-                    data,
-                    meta,
-                })
-                data = runResult.res ?? data
+        for (const triggers of [char.triggerscript ?? [], getModuleTriggers()]) {
+            for (const trigger of triggers) {
+                if (trigger?.effect?.[0]?.type === 'triggerlua') {
+                    const runResult = await runScripted(trigger.effect[0].code, {
+                        char: char,
+                        lowLevelAccess: false,
+                        mode: mode,
+                        data,
+                        meta,
+                    })
+                    data = runResult.res ?? data
+                }
             }
         }
         

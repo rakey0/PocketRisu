@@ -128,7 +128,11 @@ export async function processScriptFull(char:character|simpleCharacterArgument, 
 
     if(mode === 'editdisplay'){
         const currentChar = getCurrentCharacter()
-        if(currentChar){
+        const hasDisplayTrigger = !!currentChar && (
+            currentChar.triggerscript?.some((tr) => tr?.type === 'display') ||
+            getModules().some((m) => m?.trigger?.some((tr) => tr?.type === 'display'))
+        )
+        if(hasDisplayTrigger){
             try{
                 const perf = performance.now()
                 const d = await runTrigger(currentChar, 'display', {

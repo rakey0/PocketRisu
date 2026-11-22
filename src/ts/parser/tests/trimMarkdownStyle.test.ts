@@ -150,6 +150,40 @@ describe('trimMarkdown style handling', () => {
             expect(body.querySelector('[onmouseover]')).toBeNull()
         }
     })
+
+    it('returns identical scoped CSS across decoded-style cache hits and skips caching CSS errors', async () => {
+        const validHex = Buffer.from('.cached-box { color: blue; }').toString('hex')
+        const first = await ParseMarkdown(`<risu-style>${validHex}</risu-style><div class="cached-box">1</div>`, null, 'back')
+        const second = await ParseMarkdown(`<risu-style>${validHex}</risu-style><div class="cached-box">2</div>`, null, 'back')
+
+        expect(first).toContain('<style>.chattext .x-risu-cached-box{color:blue;}</style>')
+        expect(second).toContain('<style>.chattext .x-risu-cached-box{color:blue;}</style>')
+
+        const invalidHex = Buffer.from('.broken { color:').toString('hex')
+        const errOut = await ParseMarkdown(`<risu-style>${invalidHex}</risu-style>`, null, 'back')
+        expect(errOut).not.toContain('<style>')
+    })
+
+    it('keys decodedStyleCache by hideAllImages so toggling does not reuse stale style CSS', async () => {
+        const { DBState } = await import('../../stores.svelte')
+        const prev = DBState.db.hideAllImages
+        const imgHex = Buffer.from('.bg-box { background-image: url("https://example.com/a.png"); }').toString('hex')
+        try {
+            DBState.db.hideAllImages = false
+            const shown = await ParseMarkdown(`<risu-style>${imgHex}</risu-style><div class="bg-box">1</div>`, null, 'back')
+            expect(shown).toContain('example.com/a.png')
+
+            DBState.db.hideAllImages = true
+            const hidden = await ParseMarkdown(`<risu-style>${imgHex}</risu-style><div class="bg-box">2</div>`, null, 'back')
+            expect(hidden).not.toContain('example.com/a.png')
+
+            DBState.db.hideAllImages = false
+            const shownAgain = await ParseMarkdown(`<risu-style>${imgHex}</risu-style><div class="bg-box">3</div>`, null, 'back')
+            expect(shownAgain).toContain('example.com/a.png')
+        } finally {
+            DBState.db.hideAllImages = prev
+        }
+    })
 })
 
 it('keeps Markdown inline when re-translating text inside a paragraph', () => {

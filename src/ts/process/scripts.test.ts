@@ -41,6 +41,7 @@ vi.mock(import('../util'), () => ({
 vi.mock(import('./modules'), () => ({
     getModuleAssets: () => [],
     getModuleRegexScripts: () => [],
+    getModules: () => [],
 }) as unknown as typeof import('./modules'))
 
 vi.mock(import('./memory/hypamemory'), () => ({

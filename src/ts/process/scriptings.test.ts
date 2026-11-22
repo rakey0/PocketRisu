@@ -501,3 +501,250 @@ test('getCharacterLastMessage falls back to the greeting selected in the chat', 
 
   expect(result.res).toBe('alt 1')
 })
+
+test('caches distinct Lua engines per script in the same mode and evicts LRU past 32 entries', async () => {
+  const counts = new Map<string, number>()
+  const getVar = vi.fn((key: string) => {
+    counts.set(key, (counts.get(key) ?? 0) + 1)
+    return ''
+  })
+  const run = (code: string) => runScripted(code, {
+    char: {} as never,
+    chat: { message: [] } as never,
+    data: 'x',
+    getVar,
+    mode: 'editDisplay',
+  })
+
+  const scriptA = `
+    getChatVar('', 'initA')
+    listenEdit('editDisplay', function(id, value) return value .. '[A]' end)
+  `
+  const scriptB = `
+    getChatVar('', 'initB')
+    listenEdit('editDisplay', function(id, value) return value .. '[B]' end)
+  `
+
+  for (const script of [scriptA, scriptB, scriptA, scriptB]) {
+    await run(script)
+  }
+
+  expect(counts.get('initA')).toBe(1)
+  expect(counts.get('initB')).toBe(1)
+
+  const makeEvictScript = (i: number) => `
+    getChatVar('', 'evict_${i}')
+    listenEdit('editDisplay', function(id, value) return value end)
+  `
+
+  for (let i = 0; i < 33; i++) {
+    await run(makeEvictScript(i))
+  }
+
+  await run(makeEvictScript(32))
+  expect(counts.get('evict_32')).toBe(1)
+
+  await run(makeEvictScript(0))
+  expect(counts.get('evict_0')).toBe(2)
+})
+
+test('cached Lua engine generateImage uses current char, validates NAI characters, and contains errors', async () => {
+  const { generateAIImage } = await import('./stableDiff')
+  const { writeInlayImage } = await import('./files/inlays')
+  const genMock = vi.mocked(generateAIImage)
+  const inlayMock = vi.mocked(writeInlayImage)
+  const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+  const origImage = (globalThis as { Image?: unknown }).Image
+
+  class FakeImage {
+    src = ''
+  }
+  ;(globalThis as { Image?: unknown }).Image = FakeImage
+
+  try {
+    genMock.mockReset()
+    inlayMock.mockReset()
+    genMock.mockResolvedValue('data:image/png;base64,abc')
+    inlayMock.mockResolvedValue('inlay-1')
+
+    const code = `
+      onStart = async(function(id)
+        local tag = getChatVar(id, 'case')
+        if tag == 'bad_chars' then
+          return generateImage(id, 'prompt', '', { characters = { a = { prompt = 'bad' } } }):await()
+        elseif tag == 'gapped_chars' then
+          return generateImage(id, 'prompt', '', { characters = { [1] = { prompt = 'a' }, [3] = { prompt = 'b' } } }):await()
+        elseif tag == 'empty_chars' then
+          return generateImage(id, 'prompt', '', { characters = {} }):await()
+        end
+        return generateImage(id, 'prompt', '', { characters = { { prompt = 'girl' } } }):await()
+      end)
+    `
+    const charA = { name: 'CharA' } as never
+    const charB = { name: 'CharB' } as never
+
+    const resA = await runScripted(code, {
+      char: charA,
+      chat: { message: [] } as never,
+      getVar: () => 'ok',
+      lowLevelAccess: true,
+      mode: 'start',
+    })
+    expect(resA.res).toBe('{{inlay::inlay-1}}')
+    expect(genMock).toHaveBeenLastCalledWith('prompt', charA, '', 'inlay', { characters: [{ prompt: 'girl' }] })
+
+    const resB = await runScripted(code, {
+      char: charB,
+      chat: { message: [] } as never,
+      getVar: () => 'ok',
+      lowLevelAccess: true,
+      mode: 'start',
+    })
+    expect(resB.res).toBe('{{inlay::inlay-1}}')
+    expect(genMock).toHaveBeenLastCalledWith('prompt', charB, '', 'inlay', { characters: [{ prompt: 'girl' }] })
+
+    const resBad = await runScripted(code, {
+      char: charB,
+      chat: { message: [] } as never,
+      getVar: () => 'bad_chars',
+      lowLevelAccess: true,
+      mode: 'start',
+    })
+    expect(resBad.res).toBe('Error: Image characters must be a list with no gaps or named keys')
+    expect(genMock).toHaveBeenCalledTimes(2)
+    expect(errSpy).not.toHaveBeenCalled()
+
+    const resGapped = await runScripted(code, {
+      char: charB,
+      chat: { message: [] } as never,
+      getVar: () => 'gapped_chars',
+      lowLevelAccess: true,
+      mode: 'start',
+    })
+    expect(resGapped.res).toBe('Error: Image characters must be a list with no gaps or named keys')
+    expect(genMock).toHaveBeenCalledTimes(2)
+
+    const resEmpty = await runScripted(code, {
+      char: charB,
+      chat: { message: [] } as never,
+      getVar: () => 'empty_chars',
+      lowLevelAccess: true,
+      mode: 'start',
+    })
+    expect(resEmpty.res).toBe('{{inlay::inlay-1}}')
+    expect(genMock).toHaveBeenCalledTimes(3)
+    expect(genMock).toHaveBeenLastCalledWith('prompt', charB, '', 'inlay', { characters: {} })
+
+    genMock.mockRejectedValueOnce(new Error('backend down'))
+    const resErr = await runScripted(code, {
+      char: charB,
+      chat: { message: [] } as never,
+      getVar: () => 'ok',
+      lowLevelAccess: true,
+      mode: 'start',
+    })
+    expect(resErr.res).toBe('Error: Image generation failed')
+    expect(errSpy).toHaveBeenCalledTimes(1)
+  } finally {
+    if (origImage === undefined) {
+      delete (globalThis as { Image?: unknown }).Image
+    } else {
+      ;(globalThis as { Image?: unknown }).Image = origImage
+    }
+    errSpy.mockRestore()
+  }
+})
+
+test('stopChat sets stopSending on cached Lua engine reuse', async () => {
+  const code = `
+    function onStart(id)
+      if getChatVar(id, 'stop') == 'yes' then
+        stopChat(id)
+      end
+      return 'done'
+    end
+  `
+
+  const first = await runScripted(code, {
+    char: {} as never,
+    chat: { message: [] } as never,
+    getVar: () => 'no',
+    mode: 'start',
+  })
+  expect(first.stopSending).toBe(false)
+
+  const second = await runScripted(code, {
+    char: {} as never,
+    chat: { message: [] } as never,
+    getVar: () => 'yes',
+    mode: 'start',
+  })
+  expect(second.stopSending).toBe(true)
+
+  const third = await runScripted(code, {
+    char: {} as never,
+    chat: { message: [] } as never,
+    getVar: () => 'no',
+    mode: 'start',
+  })
+  expect(third.stopSending).toBe(false)
+})
+
+test('revokes editDisplay accessKey after each run', async () => {
+  const writes: Array<[string, string]> = []
+  const code = `
+    local savedId = nil
+    listenEdit('editDisplay', function(id, value)
+      if savedId == nil then
+        savedId = id
+        setChatVar(id, 'k', 'first')
+      else
+        setChatVar(savedId, 'k', 'stale')
+      end
+      return value
+    end)
+  `
+
+  await runScripted(code, {
+    char: {} as never,
+    chat: { message: [] } as never,
+    data: 'hello',
+    setVar: (k, v) => { writes.push([k, v]) },
+    mode: 'editDisplay',
+  })
+  await runScripted(code, {
+    char: {} as never,
+    chat: { message: [] } as never,
+    data: 'hello',
+    setVar: (k, v) => { writes.push([k, v]) },
+    mode: 'editDisplay',
+  })
+
+  expect(writes).toEqual([['k', 'first']])
+})
+
+test('retries Lua engine initialization after a failed top-level init', async () => {
+  const code = `
+    if getChatVar('', 'ready') ~= '1' then
+      error('init failed')
+    end
+    function onStart(id)
+      return 'recovered'
+    end
+  `
+
+  await expect(runScripted(code, {
+    char: {} as never,
+    chat: { message: [] } as never,
+    getVar: () => '0',
+    mode: 'start',
+  })).rejects.toThrow()
+
+  const recovered = await runScripted(code, {
+    char: {} as never,
+    chat: { message: [] } as never,
+    getVar: () => '1',
+    mode: 'start',
+  })
+  expect(recovered.res).toBe('recovered')
+})

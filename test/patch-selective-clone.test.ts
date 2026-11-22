@@ -119,4 +119,79 @@ describe('selective patch snapshot', () => {
         const invalid = collectPatchTopLevelKeys([{ op: 'replace', path: 'not-a-pointer', value: 1 }])
         expect(invalid.touchesRoot).toBe(true)
     })
+
+    it('clones only touched array elements for safe in-place element ops', () => {
+        const c0 = { id: 'c0', name: 'Alice', nested: { n: 1 } }
+        const c1 = { id: 'c1', name: 'Bob', nested: { n: 2 } }
+        const c2 = { id: 'c2', name: 'Carol', nested: { n: 3 } }
+        const db = { characters: [c0, c1, c2], other: { ok: true } }
+        const patch = [
+            { op: 'replace', path: '/characters/1/nested/n', value: 20 },
+            { op: 'add', path: '/characters/2/extra', value: true },
+        ]
+        const snapshot = apply(db, patch)
+
+        expect(snapshot.characters).not.toBe(db.characters)
+        expect(snapshot.characters[0]).toBe(c0)
+        expect(snapshot.characters[1]).not.toBe(c1)
+        expect(snapshot.characters[2]).not.toBe(c2)
+        expect(snapshot.characters[1].nested.n).toBe(20)
+        expect(snapshot.characters[2].extra).toBe(true)
+        expect(c1.nested.n).toBe(2)
+        expect((c2 as any).extra).toBeUndefined()
+    })
+
+    it('isolates live array elements when a mid-patch op throws', () => {
+        const c0 = { id: 'c0', v: 1 }
+        const c1 = { id: 'c1', v: 2 }
+        const db = { characters: [c0, c1] }
+        const patch = [
+            { op: 'replace', path: '/characters/1/v', value: 99 },
+            { op: 'remove', path: '/characters/1/missing' },
+        ]
+        const snapshot = clonePatchSnapshot(db, patch)
+
+        expect(() => applyPatch(snapshot, patch, true)).toThrow()
+        expect(c0.v).toBe(1)
+        expect(c1.v).toBe(2)
+    })
+
+    it('clones only the replaced element for element-level replace ops', () => {
+        const c0 = { id: 'c0', v: 1 }
+        const c1 = { id: 'c1', v: 2 }
+        const db = { characters: [c0, c1] }
+        const snapshot = apply(db, [{ op: 'replace', path: '/characters/1', value: { id: 'c1', v: 99 } }])
+
+        expect(snapshot.characters[0]).toBe(c0)
+        expect(snapshot.characters[1]).toEqual({ id: 'c1', v: 99 })
+        expect(c1.v).toBe(2)
+    })
+
+    it('falls back to full array deep-clone for unsafe array ops', () => {
+        const makeDb = () => ({
+            characters: [
+                { id: 'c0', v: 1 },
+                { id: 'c1', v: 2 },
+            ],
+        })
+
+        const unsafePatches: any[][] = [
+            [{ op: 'add', path: '/characters/0', value: { id: 'cx', v: 0 } }],
+            [{ op: 'remove', path: '/characters/0' }],
+            [{ op: 'add', path: '/characters/-', value: { id: 'cx', v: 0 } }],
+            [{ op: 'move', from: '/characters/0/v', path: '/characters/1/v' }],
+            [{ op: 'copy', from: '/characters/0/v', path: '/characters/1/v' }],
+            [{ op: 'replace', path: '/characters/2/v', value: 3 }],
+            [{ op: 'replace', path: '/characters/01/v', value: 3 }],
+            [{ op: 'replace', path: '/characters', value: [] }],
+        ]
+
+        for (const patch of unsafePatches) {
+            const db = makeDb()
+            const snapshot = clonePatchSnapshot(db, patch)
+            expect(snapshot.characters).not.toBe(db.characters)
+            expect(snapshot.characters[0]).not.toBe(db.characters[0])
+            expect(snapshot.characters[1]).not.toBe(db.characters[1])
+        }
+    })
 })
